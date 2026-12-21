@@ -98,6 +98,7 @@ sequenceDiagram
 
 ## Requirement 4 — Accurate and Understandable Information
 
+- The dashboard displays height, HDL, LDL and HbA1c to one decimal place and both blood pressure numbers as whole numbers. Rounding applies only to the display. The shared IPS retains the original FHIR measurement values.
 - `readQuantity()` preserves the number, comparator and supplied unit or unit code. Different reporting methods may use different units. The app does no conversion. A missing unit stays blank.
 - `smokingText()` reads a coded answer, recognizes common SNOMED CT codes and accepts a string or code fallback. Missing information displays **Not available**. Only an explicit recorded answer can indicate never smoking.
 - An empty successful search means the available record did not supply a result. It cannot establish normal findings or the absence of allergies. A medication order does not confirm that a patient took the drug.
