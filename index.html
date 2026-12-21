@@ -5,7 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>My patient record | SMART Patient App</title>
   <script src="https://cdn.jsdelivr.net/npm/fhirclient@3.0.1/bundle/fhir-client.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <style>
+    #share { font: inherit; border: none; cursor: pointer; }
+    #share:disabled { opacity: .65; cursor: default; }
+    #share-link { width: 100%; min-height: 8rem; }
+    #qr { width: fit-content; padding: 24px; background: white; max-width: 100%; }
+    #qr img, #qr canvas { max-width: 100%; height: auto; }
+    #history ul { padding-left: 1.3rem; overflow-wrap: anywhere; }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
 
@@ -258,6 +265,15 @@
           </tbody>
         </table>
       </section>
+      <div id="history"></div>
+      <section class="card" id="sharing" hidden>
+        <h2>SMART Health Link</h2>
+        <p>Only use fictional SMART sandbox records. This uploads an encrypted International Patient Summary to the public vaxx.link demo server. Anyone with the link or QR code can read it.</p>
+        <button class="action primary-action" id="share" type="button" disabled>Create health link</button>
+        <p id="share-status" role="status">Loading summary…</p>
+        <textarea hidden readonly id="share-link" aria-label="SMART Health Link viewer URL"></textarea>
+        <div id="qr" hidden aria-label="SMART Health Link QR code"></div>
+      </section>
     </div>
   </main>
 
@@ -303,8 +319,13 @@
       document.getElementById("record").hidden = false;
       document.getElementById("sign-out").hidden = false;
 
+      let patient;
       try {
-        const patient = await client.patient.read();
+        if (!client.patient.id || new URL(client.state.serverUrl).origin !== "https://launch.smarthealthit.org") {
+          throw new Error("Sandbox patient required");
+        }
+        patient = await client.patient.read();
+        if (patient.id !== client.patient.id || patient.resourceType !== "Patient") throw new Error("Wrong patient");
         showPatient(patient);
         document.getElementById("patient-status").hidden = true;
       } catch (error) {
@@ -316,8 +337,12 @@
       }
 
       document.getElementById("recent-results").hidden = false;
+      const summary = { patient };
+      document.getElementById("sharing").hidden = false;
+      const historyReady = retrieveHistory(client, summary);
       try {
         const observations = await searchObservations(client);
+        summary.results = observations;
         showResults(observations);
       } catch (error) {
         document.getElementById("results-status").hidden = true;
@@ -325,6 +350,24 @@
         message.textContent = "We couldn't load your recent results. Please sign out and sign in again.";
         message.hidden = false;
       }
+      await historyReady;
+      const status = document.getElementById("share-status");
+      if (sections.some(([key]) => !summary[key])) {
+        status.textContent = "The summary is incomplete. Sign out and sign in again to retry.";
+        return;
+      }
+      status.textContent = "Ready to share your sandbox summary.";
+      const button = document.getElementById("share");
+      button.disabled = false;
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await createHealthLink(summary);
+        } catch (error) {
+          status.textContent += " Failed. " + error.message + " Please try again.";
+          button.disabled = false;
+        }
+      };
     }
 
     // Request only the six LOINC codes for client.patient.id. Read all search pages
@@ -532,6 +575,210 @@
         status.classList.add("notice");
       }
       document.getElementById("results").hidden = false;
+    }
+
+    // 1. Retrieve each list for this patient, including later pages.
+    // Each row defines the list key, FHIR type, heading and IPS section code.
+    const sections = [
+      ["problems", "Condition", "Medical problems", "11450-4"],
+      ["allergies", "AllergyIntolerance", "Allergies", "48765-2"],
+      ["medications", "MedicationRequest", "Medications", "10160-0"],
+      ["immunizations", "Immunization", "Immunizations", "11369-6"],
+      ["results", "Observation", "Results", "30954-2"]
+    ];
+
+    function retrieveHistory(client, summary) {
+      // Week 9 already retrieves the Results section.
+      return Promise.all(sections.slice(0, 4).map(async ([key, type, title]) => {
+        const card = document.createElement("section");
+        card.className = "card";
+        const heading = document.createElement("h2");
+        heading.textContent = title;
+        const list = document.createElement("ul");
+        list.id = key;
+        list.textContent = "Loading…";
+        card.append(heading, list);
+        document.getElementById("history").append(card);
+        try {
+          const id = summary.patient.id;
+          const rows = await client.request(type + "?patient=" + encodeURIComponent(id),
+            { flat: true, pageLimit: 0 });
+          if (!Array.isArray(rows)) throw new Error("Invalid search result");
+          const items = rows.filter(item => {
+            const ref = (item?.subject || item?.patient)?.reference?.split("/_history/")[0];
+            if (item?.resourceType !== type || !(ref === "Patient/" + id || ref?.endsWith("/Patient/" + id))) {
+              throw new Error("Cannot verify the patient for this record");
+            }
+            return item.status !== "entered-in-error" &&
+              !item.verificationStatus?.coding?.some(coding => coding.code === "entered-in-error");
+          });
+          fillList(key, items, item => {
+            const name = type === "MedicationRequest" ? medicationName(item)
+              : codeText(item.vaccineCode || item.code) || "Name not recorded";
+            const date = item.occurrenceDateTime || item.authoredOn || item.onsetDateTime;
+            return [name, item.status || codeText(item.clinicalStatus), formatDate(date)].filter(Boolean).join(" · ");
+          });
+          summary[key] = items;
+        } catch {
+          list.className = "notice error";
+          list.textContent = "Could not load " + title.toLowerCase() + ".";
+        }
+      }));
+    }
+
+    // 2. Assemble a document. Its first entry is the table of contents.
+    // Use fresh UUIDs because sandbox IDs are not always UUIDs.
+    function ipsBundle(data) {
+      const patient = entry(data.patient);
+      const subject = { reference: patient.fullUrl };
+      const entries = [patient];
+      const timestamp = new Date().toISOString();
+      const composition = {
+        resourceType: "Composition", status: "final", subject,
+        type: loinc("60591-5", "Patient summary Document"),
+        date: timestamp, title: "International Patient Summary",
+        author: [{ display: "SMART Patient App" }],
+        section: sections.map(([key, type, title, code]) => {
+          const group = data[key].map(resource => {
+            const field = resource.patient ? "patient" : "subject";
+            return entry({ ...resource, [field]: subject });
+          });
+          entries.push(...group);
+          return section(title, code, group);
+        })
+      };
+      return {
+        resourceType: "Bundle", type: "document", timestamp,
+        identifier: { system: "urn:ietf:rfc:3986", value: "urn:uuid:" + crypto.randomUUID() },
+        entry: [entry(composition), ...entries]
+      };
+    }
+
+    function entry(resource) {
+      return { fullUrl: "urn:uuid:" + crypto.randomUUID(), resource };
+    }
+
+    function section(title, code, entries) {
+      var section = { title: title, code: loinc(code, title) };
+      if (entries.length) {
+        section.entry = entries.map(function (item) { return { reference: item.fullUrl }; });
+      } else {
+        section.text = {
+          status: "generated",
+          div: '<div xmlns="http://www.w3.org/1999/xhtml">No information available</div>'
+        };
+        section.emptyReason = { text: "No information available" };
+      }
+      return section;
+    }
+
+    function loinc(code, display) {
+      return { coding: [{ system: "http://loinc.org", code: code, display: display }] };
+    }
+
+    function codeText(codeable) {
+      if (!codeable) return "";
+      if (codeable.text) return codeable.text;
+      var coding = (codeable.coding || [])[0];
+      return (coding && (coding.display || coding.code)) || "";
+    }
+
+    function medicationName(resource) {
+      return codeText(resource.medicationCodeableConcept)
+        || (resource.medicationReference && resource.medicationReference.display)
+        || resource.medicationReference?.reference || "Medication name not recorded";
+    }
+
+    function base64url(value) {
+      var bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+      var binary = "";
+      bytes.forEach(function (byte) { binary += String.fromCharCode(byte); });
+      return btoa(binary).replace(/=+$/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+    }
+
+    function fillList(id, items, label) {
+      var list = document.getElementById(id);
+      list.textContent = "";
+      if (!items.length) {
+        var empty = document.createElement("li");
+        empty.textContent = "None recorded";
+        list.appendChild(empty);
+        return;
+      }
+      items.forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = label(item) || "Unnamed";
+        list.appendChild(li);
+      });
+    }
+
+    // SMART Health Link: encrypt the IPS, host it on the public SHL demo API,
+    // then put that short manifest URL in the link. Spec:
+    // https://hl7.org/fhir/uv/smart-health-cards-and-links/links-specification.html
+    // 3. Encrypt in the browser with a new random key for every summary.
+    async function createHealthLink(data) {
+      var status = document.getElementById("share-status");
+      status.textContent = "Encrypting the summary…";
+      var jose = await import("https://cdn.jsdelivr.net/npm/jose@4.15.5/+esm");
+      var bundle = ipsBundle(data);
+      var keyBytes = crypto.getRandomValues(new Uint8Array(32));
+      var key = base64url(keyBytes);
+      var token = await new jose.CompactEncrypt(new TextEncoder().encode(JSON.stringify(bundle)))
+        .setProtectedHeader({ alg: "dir", enc: "A256GCM", cty: "application/fhir+json" })
+        .encrypt(keyBytes);
+
+      // 4. Upload only the encrypted file using the demo server management token.
+      status.textContent = "Hosting the encrypted file…";
+      var created = await fetch("https://api.vaxx.link/api/shl", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}"
+      });
+      if (!created.ok) throw new Error("Could not create a health link (" + created.status + ").");
+      var shl = await created.json();
+      if (!shl.id || !shl.managementToken) throw new Error("Incomplete demo server response.");
+      var uploaded = await fetch("https://api.vaxx.link/api/shl/" + encodeURIComponent(shl.id) + "/file", {
+        method: "POST",
+        headers: {
+          "content-type": "application/fhir+json",
+          authorization: "Bearer " + shl.managementToken
+        },
+        body: token
+      });
+      if (!uploaded.ok) throw new Error("Could not host the encrypted summary (" + uploaded.status + ").");
+
+      // 5. Share the viewer URL. Its fragment contains the key, so keep it private.
+      var payload = {
+        url: "https://api.vaxx.link/api/shl/" + shl.id,
+        key: key,
+        label: "International Patient Summary"
+      };
+      var shlink = "shlink:/" + base64url(JSON.stringify(payload));
+      var viewer = "https://viewer.tcpdev.org/shlink.html#" + shlink;
+
+      var box = document.getElementById("share-link");
+      box.hidden = false;
+      box.value = viewer;
+      try {
+        drawQr(viewer);
+      } catch {
+        document.getElementById("qr").hidden = true;
+        status.textContent = "QR code unavailable. Copy the link below.";
+        return;
+      }
+      status.textContent = "Scan this code, or copy the link.";
+    }
+
+    function drawQr(text) {
+      var holder = document.getElementById("qr");
+      holder.hidden = false;
+      holder.textContent = "";
+      new QRCode(holder, {
+        text: text,
+        width: 320,
+        height: 320,
+        correctLevel: QRCode.CorrectLevel.L
+      });
     }
 
     loadRecord();
