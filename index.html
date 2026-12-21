@@ -529,25 +529,25 @@
       const quantity = resource?.valueQuantity;
       if (!Number.isFinite(quantity?.value)) return null;
       return {
-        value: (quantity.comparator || "") + quantity.value,
+        value: quantity.value, comparator: quantity.comparator || "",
         unit: quantity.unit || quantity.code || ""
       };
     }
 
-    // Display the recorded number beside its unit, or show Not recorded when valueQuantity has no number.
-    function formatQuantity(quantity) {
+    // Round only the dashboard text. The IPS uses the original FHIR Observations.
+    function formatQuantity(quantity, digits = 1, showUnit = true) {
       if (!quantity) return "Not recorded";
-      return [quantity.value, quantity.unit].filter(Boolean).join(" ");
+      const number = quantity.value.toLocaleString("en-US", {
+        minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false
+      });
+      return quantity.comparator + number + (showUnit && quantity.unit ? " " + quantity.unit : "");
     }
 
-    // Display the two blood pressure quantities as systolic/diastolic with their unit.
-    // Both numbers are needed for a complete reading.
+    // Round both pressures independently and show a shared unit only once.
     function formatPressure(systolic, diastolic) {
       if (!systolic || !diastolic) return "Not recorded";
-      if (systolic.unit === diastolic.unit) {
-        return systolic.value + "/" + diastolic.value + (systolic.unit ? " " + systolic.unit : "");
-      }
-      return formatQuantity(systolic) + " / " + formatQuantity(diastolic);
+      const shared = systolic.unit === diastolic.unit;
+      return formatQuantity(systolic, 0, !shared) + (shared ? "/" : " / ") + formatQuantity(diastolic, 0);
     }
 
     // A complete panel is one reading. Never join unrelated top and bottom numbers.
