@@ -40,7 +40,7 @@
 
     h1 {
       margin: 0;
-      color: #193b52;
+      color: #12314b;
       font-size: clamp(1.75rem, 4vw, 2.25rem);
       line-height: 1.2;
       letter-spacing: -0.025em;
@@ -48,7 +48,7 @@
 
     h2 {
       margin: 0 0 1rem;
-      color: #193b52;
+      color: #12314b;
       font-size: 1.25rem;
       line-height: 1.3;
     }
@@ -57,13 +57,13 @@
     p:last-child { margin-bottom: 0; }
 
     a {
-      color: #075a83;
+      color: #006b68;
       font-weight: 600;
       text-underline-offset: 0.2em;
     }
 
     a:focus-visible {
-      outline: 3px solid #075a83;
+      outline: 3px solid #006b68;
       outline-offset: 3px;
       border-radius: 0.25rem;
     }
@@ -77,7 +77,7 @@
 
     .primary-action {
       padding: 0.65rem 1.2rem;
-      background: #075a83;
+      background: #006b68;
       color: #fff;
       border-radius: 0.4rem;
       text-decoration: none;
@@ -100,6 +100,12 @@
       border-radius: 0.75rem;
     }
 
+    #recent-results { border-top: 4px solid #007772; }
+    #recent-results h2 { color: #005f5c; }
+    #recent-results td { padding-left: .5rem; }
+    #results .result-value { color: #12314b; }
+    #history li + li { margin-top: .6rem; }
+    #share-link { margin-bottom: 1rem; }
     .identity {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -219,28 +225,28 @@
             <dt>Age</dt>
             <dd id="patient-age"></dd>
           </div>
+          <div>
+            <dt>Height</dt>
+            <dd><span id="height-value">Loading…</span>
+              <span id="height-date" class="result-date" hidden></span></dd>
+          </div>
         </dl>
       </section>
 
       <section id="recent-results" class="card" aria-labelledby="results-heading" hidden>
-        <h2 id="results-heading">Recent results</h2>
+        <h2 id="results-heading">Vascular Health Overview</h2>
+        <p>Blood pressure, cholesterol, average blood sugar (HbA1c) and smoking history all relate to blood vessel health. Reviewing them together can help you prepare questions for your next visit.</p>
+        <p>Latest available results may be from different dates. Missing information does not mean a normal result.</p>
         <p id="results-status" role="status">Loading recent results…</p>
         <p id="results-error" class="notice error" role="alert" hidden></p>
         <table id="results" aria-labelledby="results-heading" hidden>
           <thead>
             <tr>
-              <th scope="col">Test</th>
+              <th scope="col">Measure</th>
               <th scope="col">Result</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <th scope="row">Height</th>
-              <td>
-                <span id="height-value" class="result-value">Not recorded</span>
-                <span id="height-date" class="result-date" hidden></span>
-              </td>
-            </tr>
             <tr>
               <th scope="row">Blood pressure</th>
               <td>
@@ -249,17 +255,31 @@
               </td>
             </tr>
             <tr>
-              <th scope="row">HDL</th>
+              <th scope="row">HDL cholesterol</th>
               <td>
                 <span id="hdl-value" class="result-value">Not recorded</span>
                 <span id="hdl-date" class="result-date" hidden></span>
               </td>
             </tr>
             <tr>
-              <th scope="row">LDL</th>
+              <th scope="row">LDL cholesterol</th>
               <td>
                 <span id="ldl-value" class="result-value">Not recorded</span>
                 <span id="ldl-date" class="result-date" hidden></span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">Hemoglobin A1c (HbA1c)</th>
+              <td>
+                <span id="a1c-value" class="result-value"></span>
+                <span id="a1c-date" class="result-date" hidden></span>
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">Smoking status</th>
+              <td>
+                <span id="smoking-value" class="result-value"></span>
+                <span id="smoking-date" class="result-date" hidden></span>
               </td>
             </tr>
           </tbody>
@@ -281,11 +301,13 @@
     const LOINC = "http://loinc.org";
     const CODES = {
       height: "8302-2",
-      bloodPressure: "85354-9",
+      bloodPressure: ["85354-9", "55284-4"],
       systolic: "8480-6",
       diastolic: "8462-4",
       hdl: "2085-9",
-      ldl: "13457-7"
+      ldl: ["13457-7", "18262-6", "2089-1"],
+      a1c: ["4548-4", "17856-6", "59261-8"],
+      smoking: "72166-2"
     };
 
     // Keep the existing sign-out behavior: clear the browser session and go back to the sign-in view.
@@ -303,6 +325,7 @@
       let client;
 
       try {
+        // The SMART library finishes the code exchange and attaches authorization to requests.
         client = await FHIR.oauth2.ready();
       } catch (error) {
         document.getElementById("session-status").hidden = true;
@@ -337,14 +360,17 @@
       }
 
       document.getElementById("recent-results").hidden = false;
-      const summary = { patient };
+      const summary = { patient, server: client.state.serverUrl };
       document.getElementById("sharing").hidden = false;
       const historyReady = retrieveHistory(client, summary);
       try {
         const observations = await searchObservations(client);
-        summary.results = observations;
         showResults(observations);
+        // Keep smoking history separate from lab results in the shared document.
+        summary.social = observations.filter(row => hasLoinc(row.code, CODES.smoking));
+        summary.results = observations.filter(row => !hasLoinc(row.code, CODES.smoking));
       } catch (error) {
+        showResult("height", "Could not load", "");
         document.getElementById("results-status").hidden = true;
         const message = document.getElementById("results-error");
         message.textContent = "We couldn't load your recent results. Please sign out and sign in again.";
@@ -370,13 +396,13 @@
       };
     }
 
-    // Request only the six LOINC codes for client.patient.id. Read all search pages
-    // so the student can see the newest matching observations, even on later pages.
+    // Search all pages for this patient. Commas mean any of the listed LOINC codes.
     async function searchObservations(client) {
       const patientId = client.patient.id;
       if (!patientId) throw new Error("Missing patient context");
 
-      const codes = Object.values(CODES);
+      // This includes both HbA1c methods, IFCC reporting and tobacco smoking status.
+      const codes = Object.values(CODES).flat();
       const query = new URLSearchParams({
         patient: patientId,
         code: codes.map(code => LOINC + "|" + code).join(",")
@@ -387,21 +413,20 @@
       });
       if (!Array.isArray(observations)) throw new Error("Expected an Observation search result");
 
-      // Keep matching Observations and ignore invalid results or an explicit reference to a different patient.
-      const patientReference = "Patient/" + patientId;
-      return observations.filter(observation => {
-        if (observation?.resourceType !== "Observation") return false;
-        if (observation.status === "entered-in-error" || observation.status === "cancelled") return false;
-        const reference = observation.subject?.reference?.split("/_history/")[0];
-        if (reference && reference !== patientReference && !reference.endsWith("/" + patientReference)) {
-          return false;
-        }
-        return codes.some(code => hasLoinc(observation.code, code));
-      });
+      // A later page can repeat a resource. Keep one copy per FHIR identity.
+      const unique = new Map();
+      for (const row of observations) {
+        if (row?.resourceType !== "Observation" || !row.id) throw new Error("Invalid Observation");
+        const ref = row.subject?.reference?.split("/_history/")[0];
+        if (ref !== "Patient/" + patientId && !ref?.endsWith("/Patient/" + patientId)) continue;
+        if (!codes.some(code => hasLoinc(row.code, code))) continue;
+        const prior = unique.get(row.id);
+        if (!prior || (row.meta?.lastUpdated || "") > (prior.meta?.lastUpdated || "")) unique.set(row.id, row);
+      }
+      return [...unique.values()].filter(row => ["final", "amended", "corrected"].includes(row.status));
     }
 
     // Read the Patient.name list, preferring an official name and using the available text or given/family parts.
-    // The student's name still appears when a name entry has no given names.
     function formatName(patient) {
       const names = Array.isArray(patient.name) ? patient.name : [];
       const official = names.find(name => name?.use === "official");
@@ -415,7 +440,6 @@
     }
 
     // Format a FHIR date or dateTime for display, keeping its calendar date and recorded precision.
-    // The student sees a readable date without a time zone shifting it to another day.
     function formatDate(value) {
       if (!value) return "";
       const datePart = value.split("T")[0];
@@ -429,7 +453,7 @@
     }
 
     // Calculate age in completed years from Patient.birthDate. A complete birth date is needed
-    // so the student's age is shown without guessing a missing month or day.
+    // so the patient's age is shown without guessing a missing month or day.
     function formatAge(birthDate) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate || "")) return "Not recorded";
       const date = new Date(birthDate);
@@ -461,31 +485,42 @@
     // Inspect code.coding (including component.code.coding) so each result appears in the correct LOINC row.
     function hasLoinc(concept, code) {
       return (concept?.coding || []).some(coding =>
-        coding?.code === code && (!coding.system || coding.system === LOINC)
+        [code].flat().includes(coding?.code) && (!coding.system || coding.system === LOINC)
       );
     }
 
-    // Use Observation.effectiveDateTime first and issued otherwise to find and display the date of a result.
-    function observationDate(observation) {
-      if (Number.isFinite(Date.parse(observation?.effectiveDateTime))) return observation.effectiveDateTime;
-      if (Number.isFinite(Date.parse(observation?.issued))) return observation.issued;
-      return "";
+    // Prefer the measurement date. Label the report date when that is all we have.
+    function measuredAt(row) {
+      return [row?.effectiveDateTime, row?.effectiveInstant, row?.effectivePeriod?.end,
+        row?.effectivePeriod?.start].find(date => Number.isFinite(Date.parse(date)));
     }
 
-    // Find the most recent Observation for one LOINC code. Dated results take priority
-    // over undated results, so the student sees the latest measurement available.
-    function latestObservation(observations, code) {
-      let latest;
-      let latestTime = -Infinity;
-      for (const observation of observations) {
-        if (!hasLoinc(observation.code, code)) continue;
-        const time = Date.parse(observationDate(observation));
-        if (!latest || (Number.isFinite(time) && time > latestTime)) {
-          latest = observation;
-          latestTime = Number.isFinite(time) ? time : -Infinity;
-        }
-      }
-      return latest;
+    function resultDate(row) {
+      const measured = measuredAt(row);
+      if (measured) return formatDate(measured);
+      return formatDate(row?.issued) ? "Reported " + formatDate(row.issued) : "";
+    }
+
+    function newest(rows) {
+      const time = row => {
+        const stamp = Date.parse(measuredAt(row) || row.issued);
+        return Number.isFinite(stamp) ? stamp : -Infinity;
+      };
+      return rows.sort((a, b) => time(b) - time(a))[0];
+    }
+
+    function smokingText(row) {
+      const concept = row?.valueCodeableConcept;
+      const coded = concept?.coding?.find(item => item.system === "http://snomed.info/sct");
+      const descriptions = {
+        "449868002": "Smokes every day", "428041000124106": "Smokes some days",
+        "8517006": "Former smoker", "266919005": "Never smoked",
+        "77176002": "Smoker, frequency unknown", "266927001": "Smoking status unknown",
+        "428071000124103": "Heavy tobacco smoker", "428061000124105": "Light tobacco smoker"
+      };
+      return concept?.text?.trim() || concept?.coding?.find(item => item.display)?.display?.trim()
+        || descriptions[coded?.code] || codeText(concept).trim() || row?.valueString?.trim()
+        || row?.valueCode?.trim() || "";
     }
 
     // Read valueQuantity from an Observation or a blood pressure component.
@@ -515,38 +550,33 @@
       return formatQuantity(systolic) + " / " + formatQuantity(diastolic);
     }
 
-    // Read systolic and diastolic valueQuantity from the latest blood pressure panel's component list.
-    // If the panel cannot supply a complete reading, use the latest separate Observations for those two codes.
+    // A complete panel is one reading. Never join unrelated top and bottom numbers.
     function bloodPressureResult(observations) {
-      const panel = latestObservation(observations, CODES.bloodPressure);
-      const components = panel?.component || [];
-      const panelSystolic = readQuantity(components.find(part => hasLoinc(part.code, CODES.systolic)));
-      const panelDiastolic = readQuantity(components.find(part => hasLoinc(part.code, CODES.diastolic)));
-      if (panelSystolic && panelDiastolic) {
-        return {
-          value: formatPressure(panelSystolic, panelDiastolic),
-          date: formatDate(observationDate(panel))
-        };
+      const readings = [];
+      const pairs = new Map();
+      for (const row of observations) {
+        if (hasLoinc(row.code, CODES.bloodPressure)) {
+          const parts = row.component || [];
+          const component = code => parts.filter(part => hasLoinc(part.code, code)).map(readQuantity).find(Boolean);
+          const top = component(CODES.systolic);
+          const bottom = component(CODES.diastolic);
+          if (top && bottom) readings.push({ ...row, pressure: formatPressure(top, bottom) });
+          continue;
+        }
+        // Separate resources need an exact measurement time and matching encounter.
+        const instant = row.effectiveDateTime || row.effectiveInstant;
+        if (!instant?.includes("T") || !Number.isFinite(Date.parse(instant)) || !readQuantity(row)) continue;
+        const key = JSON.stringify([instant, row.encounter?.reference, row.device?.reference]);
+        if (!pairs.has(key)) pairs.set(key, { top: [], bottom: [] });
+        if (hasLoinc(row.code, CODES.systolic)) pairs.get(key).top.push(row);
+        if (hasLoinc(row.code, CODES.diastolic)) pairs.get(key).bottom.push(row);
       }
-
-      const systolicObservation = latestObservation(observations, CODES.systolic);
-      const diastolicObservation = latestObservation(observations, CODES.diastolic);
-      const systolic = readQuantity(systolicObservation);
-      const diastolic = readQuantity(diastolicObservation);
-      if (panel && (!systolic || !diastolic)) {
-        return { value: "Not recorded", date: formatDate(observationDate(panel)) };
+      for (const { top, bottom } of pairs.values()) {
+        if (top.length === 1 && bottom.length === 1 && top[0] !== bottom[0]) {
+          readings.push({ ...top[0], pressure: formatPressure(readQuantity(top[0]), readQuantity(bottom[0])) });
+        }
       }
-
-      // If the separate readings have different dates, label each date so the student can see the difference.
-      const systolicDate = formatDate(observationDate(systolicObservation));
-      const diastolicDate = formatDate(observationDate(diastolicObservation));
-      const dates = [];
-      if (systolicDate) dates.push("Systolic " + systolicDate);
-      if (diastolicDate) dates.push("Diastolic " + diastolicDate);
-      return {
-        value: formatPressure(systolic, diastolic),
-        date: systolicDate === diastolicDate ? systolicDate : dates.join(" · ")
-      };
+      return newest(readings);
     }
 
     // Put the formatted value and its date into the labeled result row. Hide the date line when no date was recorded.
@@ -557,23 +587,18 @@
       dateNode.hidden = !date;
     }
 
-    // Show the four rows using the newest Observation for each LOINC code.
-    // When the search has no matching resources, display the empty-state message and Not recorded on all four rows.
+    // Choose the latest usable measurement across equivalent codes for each row.
     function showResults(observations) {
-      for (const id of ["height", "hdl", "ldl"]) {
-        const observation = latestObservation(observations, CODES[id]);
-        showResult(id, formatQuantity(readQuantity(observation)), formatDate(observationDate(observation)));
+      for (const id of ["height", "hdl", "ldl", "a1c", "smoking"]) {
+        const matches = observations.filter(row => hasLoinc(row.code, CODES[id]));
+        const read = id === "smoking" ? smokingText : readQuantity;
+        const row = newest(matches.filter(read));
+        const value = id === "smoking" ? smokingText(row) : formatQuantity(readQuantity(row));
+        showResult(id, row ? value : "Not available", resultDate(row));
       }
       const pressure = bloodPressureResult(observations);
-      showResult("blood-pressure", pressure.value, pressure.date);
-
-      const status = document.getElementById("results-status");
-      if (observations.length) {
-        status.hidden = true;
-      } else {
-        status.textContent = "This sandbox patient has no matching observations.";
-        status.classList.add("notice");
-      }
+      showResult("blood-pressure", pressure?.pressure || "No complete reading available", resultDate(pressure));
+      document.getElementById("results-status").hidden = true;
       document.getElementById("results").hidden = false;
     }
 
@@ -581,15 +606,16 @@
     // Each row defines the list key, FHIR type, heading and IPS section code.
     const sections = [
       ["problems", "Condition", "Medical problems", "11450-4"],
-      ["allergies", "AllergyIntolerance", "Allergies", "48765-2"],
+      ["allergies", "AllergyIntolerance", "Allergies and intolerances", "48765-2"],
       ["medications", "MedicationRequest", "Medications", "10160-0"],
       ["immunizations", "Immunization", "Immunizations", "11369-6"],
-      ["results", "Observation", "Results", "30954-2"]
+      ["results", "Observation", "Results", "30954-2"],
+      ["social", "Observation", "Social history", "29762-2"]
     ];
 
     function retrieveHistory(client, summary) {
-      // Week 9 already retrieves the Results section.
-      return Promise.all(sections.slice(0, 4).map(async ([key, type, title]) => {
+      // The vascular search already supplies Results and Social history.
+      return Promise.all(sections.filter(([, type]) => type !== "Observation").map(async ([key, type, title]) => {
         const card = document.createElement("section");
         card.className = "card";
         const heading = document.createElement("h2");
@@ -598,6 +624,11 @@
         list.id = key;
         list.textContent = "Loading…";
         card.append(heading, list);
+        if (key === "medications") {
+          const note = document.createElement("p");
+          note.textContent = "These are medication orders. They do not confirm what you take.";
+          heading.after(note);
+        }
         document.getElementById("history").append(card);
         try {
           const id = summary.patient.id;
@@ -606,19 +637,20 @@
           if (!Array.isArray(rows)) throw new Error("Invalid search result");
           const items = rows.filter(item => {
             const ref = (item?.subject || item?.patient)?.reference?.split("/_history/")[0];
-            if (item?.resourceType !== type || !(ref === "Patient/" + id || ref?.endsWith("/Patient/" + id))) {
+            if (item?.resourceType !== type || !item.id || !(ref === "Patient/" + id || ref?.endsWith("/Patient/" + id))) {
               throw new Error("Cannot verify the patient for this record");
             }
             return item.status !== "entered-in-error" &&
               !item.verificationStatus?.coding?.some(coding => coding.code === "entered-in-error");
           });
-          fillList(key, items, item => {
+          const unique = [...new Map(items.map(item => [item.id, item])).values()];
+          fillList(key, unique, item => {
             const name = type === "MedicationRequest" ? medicationName(item)
               : codeText(item.vaccineCode || item.code) || "Name not recorded";
             const date = item.occurrenceDateTime || item.authoredOn || item.onsetDateTime;
             return [name, item.status || codeText(item.clinicalStatus), formatDate(date)].filter(Boolean).join(" · ");
           });
-          summary[key] = items;
+          summary[key] = unique;
         } catch {
           list.className = "notice error";
           list.textContent = "Could not load " + title.toLowerCase() + ".";
@@ -650,8 +682,21 @@
       return {
         resourceType: "Bundle", type: "document", timestamp,
         identifier: { system: "urn:ietf:rfc:3986", value: "urn:uuid:" + crypto.randomUUID() },
-        entry: [entry(composition), ...entries]
+        entry: [entry(composition), ...resolveReferences(entries, data.server)]
       };
+    }
+
+    // Point links between included resources at their Bundle UUIDs. Keep outside
+    // references on the source server and leave contained (#) references alone.
+    function resolveReferences(entries, server) {
+      const base = server.replace(/\/$/, "") + "/";
+      const links = new Map(entries.map(({ resource, fullUrl }) =>
+        [base + resource.resourceType + "/" + resource.id, fullUrl]));
+      return JSON.parse(JSON.stringify(entries), (key, value) => {
+        if (key !== "reference" || typeof value !== "string") return value;
+        const url = /^[A-Z][A-Za-z]+\/[^/]+/.test(value) ? base + value : value;
+        return links.get(url) || url;
+      });
     }
 
     function entry(resource) {
@@ -701,7 +746,7 @@
       list.textContent = "";
       if (!items.length) {
         var empty = document.createElement("li");
-        empty.textContent = "None recorded";
+        empty.textContent = id === "allergies" ? "No allergy information returned. Allergies may still exist." : "No records returned.";
         list.appendChild(empty);
         return;
       }
